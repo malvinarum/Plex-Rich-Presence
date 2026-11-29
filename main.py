@@ -14,6 +14,16 @@ import winreg
 from plexapi.myplex import MyPlexAccount
 from plexapi.server import PlexServer
 from pypresence import Presence, ActivityType
+
+# StatusDisplayType lets Discord show the media title in the short status ("Watching Movie Title")
+# instead of the app name ("Watching Plex"). Only available in recent pypresence versions.
+try:
+    from pypresence import StatusDisplayType
+except ImportError:
+    try:
+        from pypresence.types import StatusDisplayType
+    except ImportError:
+        StatusDisplayType = None
 import pystray
 from PIL import Image, ImageTk, ImageDraw
 import tkinter as tk
@@ -22,7 +32,7 @@ from tkinter import ttk, messagebox
 # --- CONFIGURATION ---
 API_URL = "YOUR_API_URL_HERE"
 APP_NAME = "PlexRPC"
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 
 # --- METADATA CACHE TTLs (seconds) ---
 MISS_CACHE_TTL = 5 * 60      # Worker answered but nothing was found
@@ -315,7 +325,7 @@ class SetupWizard:
                 self.account = MyPlexAccount(token=auth_token)
                 self.root.after(0, self.show_server_selection)
             except Exception as e:
-                self.root.after(0, lambda: messagebox.showerror("Error", str(e)))
+                self.root.after(0, lambda msg=str(e): messagebox.showerror("Error", msg))
                 self.root.after(0, lambda: self.login_btn.config(state="normal"))
 
         threading.Thread(target=oauth_thread, daemon=True).start()
@@ -621,7 +631,8 @@ class PlexPresence:
                 artist = current.originalTitle or current.grandparentTitle or "Unknown Artist"
                 album = getattr(current, 'parentTitle', '')
                 album_name = album  # Save this to pass to the API separately
-                status['state'] = f"by {artist}" + (" (Paused)" if is_paused else "")
+                # Plain artist name (no "by") so it reads naturally in Discord's short status
+                status['state'] = artist + (" (Paused)" if is_paused else "")
                 status['large_text'] = album if album else artist
 
                 if current.librarySectionTitle in self.config.get('audiobook_libraries',
@@ -632,6 +643,17 @@ class PlexPresence:
                     q, type_, status['large_image'] = f"{artist} {current.title}".strip(), 'music', "plex_logo"
 
             status['activity_type'] = current_activity_type
+
+            # Show what's playing in Discord's short status instead of "Watching Plex":
+            #   video -> title  ("Watching Unthinkable")   via details
+            #   audio -> artist ("Listening to Disturbed") via state
+            if StatusDisplayType is not None:
+                if not self.config.get('show_title_in_status', True):
+                    status['status_display_type'] = StatusDisplayType.NAME
+                elif current.type == 'track':
+                    status['status_display_type'] = StatusDisplayType.STATE
+                else:
+                    status['status_display_type'] = StatusDisplayType.DETAILS
 
             if q:
                 res = self._lookup_metadata(type_, q, album_name, year)
@@ -673,6 +695,9 @@ class PlexPresence:
 
     def update_loop(self):
         logging.info("Starting update loop...")
+        if StatusDisplayType is None:
+            logging.warning("Installed pypresence has no StatusDisplayType; 'Show Title in Status' is unavailable. "
+                            "Upgrade pypresence to enable it.")
         while self.running:
             # --- CHECK GHOST MODE ---
             if self.paused:
@@ -761,6 +786,15 @@ def create_tray(app):
             except Exception as e:
                 logging.error(f"Failed to clear RPC on pause: {e}")
 
+    # --- SHOW TITLE IN STATUS TOGGLE ---
+    def on_toggle_title_in_status(icon, item):
+        app.config['show_title_in_status'] = not app.config.get('show_title_in_status', True)
+        try:
+            write_config(app.config)
+        except Exception as e:
+            logging.error(f"Failed to save status display setting: {e}")
+        logging.info(f"Show title in status: {app.config['show_title_in_status']}")
+
     def on_reset(icon, item):
         def reset_thread():
             # Tkinter in a pystray background thread is a death sentence.
@@ -797,6 +831,10 @@ def create_tray(app):
         pystray.MenuItem(f"{APP_NAME} v{VERSION}", None, enabled=False),
         # Toggle Pause
         pystray.MenuItem("Pause Presence", on_toggle_pause, checked=lambda item: app.paused),
+        # Toggle: "Watching Movie Title" vs "Watching Plex" in Discord's short status
+        pystray.MenuItem("Show Title in Status", on_toggle_title_in_status,
+                         checked=lambda item: app.config.get('show_title_in_status', True),
+                         enabled=StatusDisplayType is not None),
         pystray.MenuItem("Run on Startup", lambda i, v: set_startup(not is_startup_enabled()),
                          checked=lambda i: is_startup_enabled()),
         pystray.MenuItem("Reset Config", on_reset),

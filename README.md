@@ -2,7 +2,7 @@
 
 <img src="https://raw.githubusercontent.com/malvinarum/Plex-Rich-Presence/refs/heads/main/assets/icon.png" width="300"> 
 
-![Version](https://img.shields.io/badge/version-v2.4-blue?style=for-the-badge&color=e5a00d)
+![Version](https://img.shields.io/badge/version-v2.5-blue?style=for-the-badge&color=e5a00d)
 ![Downloads](https://img.shields.io/github/downloads/malvinarum/Plex-Rich-Presence/total?style=for-the-badge&color=2d2d2d)
 ![Platform](https://img.shields.io/badge/platform-Windows-blue?style=for-the-badge)
 
@@ -20,7 +20,13 @@
 Unlike other scripts that require editing complex JSON config files, PlexRPC features a **Unified Setup Wizard** that handles everything for you—from secure login to custom library settings.
 No installation or Python required. Download PlexRPC.exe, double-click it, sign in with your Plex account in the browser, and you’re done. It runs quietly in your system tray.
 
-## ✨ New in v2.4
+## ✨ New in v2.5
+
+* **🏷️ Title in Discord Status:** Your Discord status now shows what you're playing instead of the app name: "Watching Unthinkable" or "Listening to Disturbed" instead of "Watching Plex". You can switch back anytime with the **Show Title in Status** option in the tray menu.
+* **🎵 Cleaner Music Line:** The artist line now shows just the artist name (e.g. "Disturbed" instead of "by Disturbed"), so it reads naturally in the short status.
+* **🐞 Login Error Fix:** If signing in fails, the error message now actually appears instead of being silently swallowed.
+
+## 🔙 From v2.4
 
 > ⚠️ **Updating from v2.3?** Quit the old version first (right-click the tray icon → **Quit**). Your saved login is converted to encrypted storage on first launch, so downgrading to v2.3 afterwards requires **Reset Config** and signing in again.
 
@@ -100,8 +106,11 @@ No installation or Python required. Download PlexRPC.exe, double-click it, sign 
 **"It says PlexRPC is already running"**
 * Another copy is already in your System Tray (check the hidden icons area). Quit it first if you want to restart the app.
 
+**"Show Title in Status" is greyed out**
+* This only happens when running from source with an old `pypresence`. Run `pip install -U pypresence` (4.6 or newer). The `.exe` release already includes it.
+
 **"It says Plex Error after downgrading to v2.3"**
-* v2.4 stores your login in an encrypted format that older versions can't read. Use **Reset Config** and sign in again.
+* v2.4 and later store your login in an encrypted format that older versions can't read. Use **Reset Config** and sign in again.
 
 ## 🧑‍💻 Development
 

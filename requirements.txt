@@ -1,6 +1,6 @@
 requests
 PlexAPI
-pypresence
+pypresence>=4.6
 pystray
 Pillow
 pyinstaller

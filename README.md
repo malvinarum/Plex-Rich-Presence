@@ -38,28 +38,37 @@ No installation or Python required. Download PlexRPC.exe, double-click it, sign 
 
 ## ✨ Key Features
 
-* **🧙‍♂️ Configless Setup:** A guided GUI walks you through linking your account, selecting your server, and picking your user profile.
-* **☁️ Cloud Metadata API:** Powered by the open-source [PlexRPC API](https://github.com/malvinarum/PlexRPC-API) to fetch high-quality covers from **TMDB** (Movies/TV), **Google Books** (Audiobooks), and **Deezer** (Music).
-* **🎧 Audiobook Recognition:** Smartly detects audiobook libraries to display book covers and author details instead of generic placeholders.
-* **🎵 Rich Music Details:** Music shows the artist on the second line and the **Album Name** in the hover text and 3rd line.
-* **👥 Multi-User Support:** Works perfectly with Plex Home / Managed Users. You pick exactly which profile to track (great for shared family servers), and matching works even if your "Friendly Name" differs from your username.
-* **👻 Privacy Mode:** Temporarily pause your Rich Presence directly from the system tray without closing the app.
-* **🟢 Dynamic Status Icons:** The system tray icon changes color to reflect your status instantly:
+### 🎬 In your Discord status
+
+* **🏷️ What You're Playing:** "Watching Unthinkable" or "Listening to Disturbed" instead of just "Watching Plex". Prefer the classic look? Untick **Show Title in Status** in the tray menu.
+* **🖼️ Real Artwork & Links:** Posters from **TMDB** for movies and shows (matched by title *and* year, so remakes get the right poster), album art from **Deezer** for music, and covers from **Google Books** for audiobooks, each with a **View on TMDB / Deezer / Book** button.
+* **🎵 Rich Music Details:** The artist on the second line, and the **album name** in the hover text and third line.
+* **🎧 Audiobook Recognition:** Detects audiobook libraries and shows book covers and authors instead of generic placeholders.
+* **📊 Progress Bar & Pause Detection:** A live progress bar for videos, tracks and audiobooks. Pausing switches the status to "(Paused)" and hides the bar so the timer doesn't drift.
+
+### 🖥️ In the app
+
+* **🧙‍♂️ Configless Setup:** A guided wizard links your account, picks your server and your user profile. No config files to edit.
+* **⚡ Instant Connect:** Remembers the server address that worked last time and connects in about a second.
+* **👥 Plex Home & Managed Users:** You choose exactly which profile to track, which is great for shared family servers. Matching works even if your display name differs from your username.
+* **👻 Privacy Mode:** Pause your Rich Presence from the tray without closing the app.
+* **🟢 Status at a Glance:** The tray icon's color shows what's happening:
   * 🟢 **Green:** Playing
   * 🔵 **Blue:** Paused
   * ⚪ **Grey:** Privacy Mode (Paused Presence)
   * 🟠 **Orange:** Idle (No active session)
   * 🟡 **Yellow:** Connecting to Discord
   * 🔴 **Red:** Connection Error
-* **🛡️ Silent & Secure:** Runs silently in the System Tray with secure API headers and an encrypted login token.
-* **🔄 Automatic Updates:** New versions are offered right from the app, downloaded, verified and installed with one click. **Check for Updates** in the tray menu checks on demand.
-* **🚀 Run on Startup:** A true "set and forget" experience. Toggle **Run on Startup** directly from the System Tray menu.
-* **⏯️ Smart Pause Detection:** Detects when you pause your media, updates your status text to "(Paused)" and hides the progress bar so your timer doesn't drift.
-* **👀 Dynamic Activity Status:** Discord displays **"Watching Plex"** for movies/series and **"Listening to Plex"** for music/audiobooks.
-* **📊 Universal Progress Bar:** Progress bars for video content, music tracks and audiobooks.
-* **🛠️ Robust Reset:** The "Reset Config" tray option cleanly wipes your settings without freezing.
-* **🧹 Auto-Maintenance & Clean Logs:** On launch, the app automatically cleans up bloated log files (`app.log`), and logging is tuned to cut the noise while keeping critical debug info.
+* **🔄 Automatic Updates:** New versions are offered right from the app, then downloaded, verified and installed with one click. **Check for Updates** in the tray menu checks on demand.
+* **🚀 Run on Startup:** Set and forget: toggle **Run on Startup** in the tray menu.
 
+### 🔒 Under the hood
+
+* **🔐 Encrypted Login:** Your Plex token is protected with Windows DPAPI, so only your Windows user on your PC can read it.
+* **☁️ Open-Source Backend:** Artwork comes through the [PlexRPC API](https://github.com/malvinarum/PlexRPC-API), which keeps the TMDB and Google Books keys off your PC. Its code is public, and you can check which commit is running.
+* **📶 Graceful When Things Go Wrong:** Lookups are cached, failed ones aren't retried every few seconds, and the app backs off and reconnects on its own if Plex, Discord or the metadata service is unavailable.
+* **🔂 One Copy at a Time:** A second PlexRPC can't start and fight over your Discord status.
+* **🧹 Tidy by Default:** Runs silently in the tray, keeps its log file small, and **Reset Config** in the tray menu wipes your settings cleanly.
 
 ## 📥 Installation
 

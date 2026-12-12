@@ -26,7 +26,7 @@ No installation or Python required. Download PlexRPC.exe, double-click it, sign 
 
 * **🔄 Automatic Updates:** PlexRPC checks for new versions at startup and every few hours. A small card near the tray offers **Update now**, **Later** or **Skip this version**, shows the download progress, and restarts the app when it's done. Nothing installs without your click, and every download is checked against the release's SHA256 before it replaces anything.
 * **🎮 Discord Phoenix Support:** Your status shows up again on Discord's new desktop app (Phoenix). (#12)
-* **☁️ New Backend:** PlexRPC now uses the new [PlexRPC API](https://github.com/malvinarum/PlexRPC-API). Artwork is cached at the edge, so it shows up faster, and the stray "Update Required" status some 2.5 users saw is gone for good. (#11) The API's code is public, and its `/v2/health` endpoint shows exactly which commit is running.
+* **☁️ New Backend:** PlexRPC now uses the new [PlexRPC API](https://github.com/malvinarum/PlexRPC-API). Artwork is cached at the edge, so it shows up faster, and the stray "Update Required" status some 2.5 users saw is gone for good. (#11) The API's code is public, and [its health page](https://plexrpc-api.malvinarum.com/v2/health) shows exactly which commit is running.
 * **🔐 Verified Builds:** From now on, every release is built by GitHub Actions straight from this repository and comes with a build attestation, so you can check that your download is exactly that build (see [Verify your download](#-verify-your-download)).
 * **🛡️ Fewer Antivirus False Positives:** The exe is no longer UPX-compressed, which antivirus tools often mistake for malware.
 
@@ -65,7 +65,7 @@ No installation or Python required. Download PlexRPC.exe, double-click it, sign 
 ### 🔒 Under the hood
 
 * **🔐 Encrypted Login:** Your Plex token is protected with Windows DPAPI, so only your Windows user on your PC can read it.
-* **☁️ Open-Source Backend:** Artwork comes through the [PlexRPC API](https://github.com/malvinarum/PlexRPC-API), which keeps the TMDB and Google Books keys off your PC. Its code is public, and you can check which commit is running.
+* **☁️ Open-Source Backend:** Artwork comes through the [PlexRPC API](https://github.com/malvinarum/PlexRPC-API), which keeps the TMDB and Google Books keys off your PC. Its code is public, and [its health page](https://plexrpc-api.malvinarum.com/v2/health) shows which commit is running.
 * **📶 Graceful When Things Go Wrong:** Lookups are cached, failed ones aren't retried every few seconds, and the app backs off and reconnects on its own if Plex, Discord or the metadata service is unavailable.
 * **🔂 One Copy at a Time:** A second PlexRPC can't start and fight over your Discord status.
 * **🧹 Tidy by Default:** Runs silently in the tray, keeps its log file small, and **Reset Config** in the tray menu wipes your settings cleanly.

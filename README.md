@@ -2,7 +2,7 @@
 
 <img src="https://raw.githubusercontent.com/malvinarum/Plex-Rich-Presence/refs/heads/main/assets/icon.png" width="300"> 
 
-![Version](https://img.shields.io/badge/version-v2.5-blue?style=for-the-badge&color=e5a00d)
+![Version](https://img.shields.io/badge/version-v2.6-blue?style=for-the-badge&color=e5a00d)
 ![Downloads](https://img.shields.io/github/downloads/malvinarum/Plex-Rich-Presence/total?style=for-the-badge&color=2d2d2d)
 ![Platform](https://img.shields.io/badge/platform-Windows-blue?style=for-the-badge)
 
@@ -20,31 +20,28 @@
 Unlike other scripts that require editing complex JSON config files, PlexRPC features a **Unified Setup Wizard** that handles everything for you—from secure login to custom library settings.
 No installation or Python required. Download PlexRPC.exe, double-click it, sign in with your Plex account in the browser, and you’re done. It runs quietly in your system tray.
 
-## ✨ New in v2.5
+## ✨ New in v2.6
 
-* **🏷️ Title in Discord Status:** Your Discord status now shows what you're playing instead of the app name: "Watching Unthinkable" or "Listening to Disturbed" instead of "Watching Plex". You can switch back anytime with the **Show Title in Status** option in the tray menu.
-* **🎵 Cleaner Music Line:** The artist line now shows just the artist name (e.g. "Disturbed" instead of "by Disturbed"), so it reads naturally in the short status.
+> ⚠️ **Updating from v2.5 or older?** Quit the old version first (right-click the tray icon → **Quit**), then download and run the new `PlexRPC.exe`. This is the last update you have to install by hand: from 2.6 on, PlexRPC updates itself.
+
+* **🔄 Automatic Updates:** PlexRPC checks for new versions at startup and every few hours. A small card near the tray offers **Update now**, **Later** or **Skip this version**, shows the download progress, and restarts the app when it's done. Nothing installs without your click, and every download is checked against the release's SHA256 before it replaces anything.
+* **🎮 Discord Phoenix Support:** Your status shows up again on Discord's new desktop app (Phoenix). (#12)
+* **☁️ New Backend:** PlexRPC now uses the new [PlexRPC API](https://github.com/malvinarum/PlexRPC-API). Artwork is cached at the edge, so it shows up faster, and the stray "Update Required" status some 2.5 users saw is gone for good. (#11) The API's code is public, and its `/v2/health` endpoint shows exactly which commit is running.
+* **🔐 Verified Builds:** From now on, every release is built by GitHub Actions straight from this repository and comes with a build attestation, so you can check that your download is exactly that build (see [Verify your download](#-verify-your-download)).
+* **🛡️ Fewer Antivirus False Positives:** The exe is no longer UPX-compressed, which antivirus tools often mistake for malware.
+
+## 🔙 From v2.5
+
+* **🏷️ Title in Discord Status:** Your Discord status shows what you're playing instead of the app name: "Watching Unthinkable" or "Listening to Disturbed" instead of "Watching Plex". You can switch back anytime with the **Show Title in Status** option in the tray menu.
+* **🎵 Cleaner Music Line:** The artist line shows just the artist name (e.g. "Disturbed" instead of "by Disturbed"), so it reads naturally in the short status.
 * **🐞 Login Error Fix:** If signing in fails, the error message now actually appears instead of being silently swallowed.
-
-## 🔙 From v2.4
-
-> ⚠️ **Updating from v2.3?** Quit the old version first (right-click the tray icon → **Quit**). Your saved login is converted to encrypted storage on first launch, so downgrading to v2.3 afterwards requires **Reset Config** and signing in again.
-
-* **🔐 Encrypted Login:** Your Plex token is now protected with Windows DPAPI. Only your Windows user on your PC can read it, so a copied `config.json` no longer exposes your account. Existing configs are migrated automatically.
-* **⚡ Instant Connect:** PlexRPC remembers the server address that worked last time and connects in about a second, instead of waiting 30–60 seconds for every address to time out.
-* **🧙‍♂️ Friendlier Setup:** The wizard now shows a "Connecting..." message while it reaches your server, and a clear error (instead of appearing frozen) if the server can't be reached.
-* **🎬 Movie Covers Fixed:** Movie artwork is back, and movies are now matched by title **and** release year so same-titled films show the right poster.
-* **🎵 Deezer Music Metadata:** Music covers and links now come from Deezer, with a "View on Deezer" button.
-* **🔂 Single Instance:** Only one copy of PlexRPC can run at a time, so duplicate instances can't fight over your Discord status.
-* **📶 Smarter Retries:** Failed or rate-limited metadata lookups are cached briefly instead of retried every few seconds, and the app backs off gracefully if the metadata service is unavailable.
-* **🆔 Better User Matching & Diagnostics:** Sessions now match on your display name as well as your username, and the log records which users it saw when a playing session doesn't match your profile.
 
 ## ✨ Key Features
 
 * **🧙‍♂️ Configless Setup:** A guided GUI walks you through linking your account, selecting your server, and picking your user profile.
-* **☁️ Cloud Metadata API:** Powered by a custom backend to fetch high-quality covers from **TMDB** (Movies/TV), **Google Books** (Audiobooks), and **Deezer** (Music).
+* **☁️ Cloud Metadata API:** Powered by the open-source [PlexRPC API](https://github.com/malvinarum/PlexRPC-API) to fetch high-quality covers from **TMDB** (Movies/TV), **Google Books** (Audiobooks), and **Deezer** (Music).
 * **🎧 Audiobook Recognition:** Smartly detects audiobook libraries to display book covers and author details instead of generic placeholders.
-* **🎵 Rich Music Details:** Music shows "by Artist" on the second line and the **Album Name** in the hover text and 3rd line.
+* **🎵 Rich Music Details:** Music shows the artist on the second line and the **Album Name** in the hover text and 3rd line.
 * **👥 Multi-User Support:** Works perfectly with Plex Home / Managed Users. You pick exactly which profile to track (great for shared family servers), and matching works even if your "Friendly Name" differs from your username.
 * **👻 Privacy Mode:** Temporarily pause your Rich Presence directly from the system tray without closing the app.
 * **🟢 Dynamic Status Icons:** The system tray icon changes color to reflect your status instantly:
@@ -55,6 +52,7 @@ No installation or Python required. Download PlexRPC.exe, double-click it, sign 
   * 🟡 **Yellow:** Connecting to Discord
   * 🔴 **Red:** Connection Error
 * **🛡️ Silent & Secure:** Runs silently in the System Tray with secure API headers and an encrypted login token.
+* **🔄 Automatic Updates:** New versions are offered right from the app, downloaded, verified and installed with one click. **Check for Updates** in the tray menu checks on demand.
 * **🚀 Run on Startup:** A true "set and forget" experience. Toggle **Run on Startup** directly from the System Tray menu.
 * **⏯️ Smart Pause Detection:** Detects when you pause your media, updates your status text to "(Paused)" and hides the progress bar so your timer doesn't drift.
 * **👀 Dynamic Activity Status:** Discord displays **"Watching Plex"** for movies/series and **"Listening to Plex"** for music/audiobooks.
@@ -74,6 +72,20 @@ No installation or Python required. Download PlexRPC.exe, double-click it, sign 
     * **Libraries:** (Optional) Check any libraries that contain Audiobooks for enhanced metadata.
 4.  **Done!** The app will minimize to your system tray. 
 5.  *(Optional)* Right-click the tray icon and check **"Run on Startup"** to have it launch automatically with Windows.
+
+PlexRPC keeps itself up to date from here on: when a new version is out, a small card near the tray offers to install it.
+
+> ℹ️ Because PlexRPC isn't code-signed, Windows SmartScreen may show "Windows protected your PC" the first time. Click **More info → Run anyway**. Windows may also scan the new `.exe` for a few seconds on first launch.
+
+### 🔐 Verify your download
+
+From v2.6 on, every release is built by GitHub Actions from this repository's code, never on someone's PC. Each release lists the file's **SHA256**, a link to the build log, and its **VirusTotal** result. To check that your file really is that build, install the [GitHub CLI](https://cli.github.com/) and run:
+
+```
+gh attestation verify PlexRPC.exe -R malvinarum/Plex-Rich-Presence
+```
+
+It confirms which commit and workflow built the file; a modified file fails the check.
 
 ## App Screenshots
 <img width="502" height="582" alt="image" src="https://github.com/user-attachments/assets/e0836bc7-03d5-4d0e-b181-086ab2312d5a" />
@@ -103,6 +115,14 @@ No installation or Python required. Download PlexRPC.exe, double-click it, sign 
 * If your server has "Admin" and "Kids", make sure you select the one you actually watch on.
 * Check `%APPDATA%\PlexRPC\app.log` for a line starting with `Active sessions found but none matched`. It lists the users Plex reported for each playing session, which is handy to include in a bug report.
 
+**"The update didn't finish"**
+* The update card says why. Nothing was changed; you're still on your current version. Use **Download page** to get the new version by hand, or try again later from **Check for Updates** in the tray menu.
+* If your antivirus quarantined the downloaded update, see the next point.
+
+**"My antivirus flags PlexRPC.exe"**
+* PlexRPC is a Python app packaged with PyInstaller, which some antivirus tools flag on heuristics alone. Each release lists its VirusTotal result, and you can check the file with `gh attestation verify` (see [Verify your download](#-verify-your-download)).
+* If your antivirus blocks it, please report it as a false positive to your antivirus vendor and [open an issue](https://github.com/malvinarum/Plex-Rich-Presence/issues).
+
 **"It says PlexRPC is already running"**
 * Another copy is already in your System Tray (check the hidden icons area). Quit it first if you want to restart the app.
 
@@ -127,13 +147,16 @@ If you want to run from source or build it yourself:
     pip install -r requirements.txt
     ```
 
-3.  **Setup backend (If you want to use your own API):**
-    * **[PlexRPC API](https://github.com/malvinarum/plexrpc-api)** (Node.js)
-    * **[PlexRPC API - Serverless](https://github.com/malvinarum/PlexRPC-API-Cloudflare-Worker)** (Cloudflare Worker - Recommended)
+3.  **Set up a backend:** the source only has a placeholder API address. Deploy your own [PlexRPC API](https://github.com/malvinarum/PlexRPC-API) (one click with its *Deploy to Cloudflare* button) and point the app at it:
+    ```bash
+    set PLEXRPC_API_URL=https://your-worker.your-account.workers.dev
+    ```
+    (PowerShell: `$env:PLEXRPC_API_URL = "https://..."`)
 
-4.  **Run locally:**
+4.  **Run locally and run the tests:**
     ```bash
     python main.py
+    python -m pytest
     ```
 
 5.  **Build .exe (PyInstaller):**
@@ -141,7 +164,7 @@ If you want to run from source or build it yourself:
     ```bash
     pyinstaller --clean PlexRPC.spec
     ```
-    *(Or manually: `pyinstaller --noconsole --onefile --icon=assets/icon.ico --name=PlexRPC --add-data "assets;assets" main.py`)*
+    Official releases are built by the [Release build](.github/workflows/release.yml) workflow when a version tag is pushed. It runs the tests, builds with the same spec file, attests the exe and creates a draft release.
 
 ## 💛 Supporters
 

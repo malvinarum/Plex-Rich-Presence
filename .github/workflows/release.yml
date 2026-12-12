@@ -1,0 +1,122 @@
+name: Release build
+
+# Push a tag like v2.6.0 (or v2.6.0-beta.1 for a pre-release) to build PlexRPC.exe from that commit.
+# The result is a *draft* GitHub release: nothing is public until you write the notes and publish it.
+# Publishing triggers publish-update.yml, which offers the release to 2.6+ clients.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    environment:
+      name: release
+    permissions:
+      contents: write        # create the draft release
+      id-token: write        # sign the build attestation
+      attestations: write
+    env:
+      HAS_VT_KEY: ${{ secrets.VT_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+
+      - name: Check the tag matches VERSION in main.py
+        id: version
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          base="${tag%%-*}"
+          code=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' main.py)
+          echo "tag=$tag base=$base main.py=$code"
+          [ "$base" = "$code" ] || { echo "::error::Tag $GITHUB_REF_NAME doesn't match VERSION = \"$code\" in main.py"; exit 1; }
+          echo "prerelease=$([ "$tag" != "$base" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller==6.22.3 pytest
+
+      - name: Run the tests
+        run: python -m pytest -q
+
+      - name: Set the API address (from the API_URL secret; the repository only has a placeholder)
+        shell: python
+        env:
+          API_URL: ${{ secrets.API_URL }}
+        run: |
+          import os, re
+          url = os.environ["API_URL"].strip().rstrip("/")
+          assert re.fullmatch(r"https://[a-z0-9.-]+", url), "API_URL must look like https://host"
+          src = open("main.py", encoding="utf-8").read()
+          old = 'API_URL = "YOUR_API_URL_HERE"'
+          assert src.count(old) == 1, "placeholder not found exactly once"
+          open("main.py", "w", encoding="utf-8").write(src.replace(old, f'API_URL = "{url}"'))
+          print("API_URL set")
+
+      - name: Build with PyInstaller
+        run: python -m PyInstaller --noconfirm --clean PlexRPC.spec
+
+      - name: Hash and size
+        id: file
+        shell: bash
+        run: |
+          sha=$(sha256sum dist/PlexRPC.exe | cut -d' ' -f1)
+          size=$(stat -c %s dist/PlexRPC.exe)
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+          echo "size=$size" >> "$GITHUB_OUTPUT"
+          echo "PlexRPC.exe: $size bytes, SHA256 $sha"
+
+      - name: Attest the build (proves this exe was built here, from this commit)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/PlexRPC.exe
+
+      - name: VirusTotal scan
+        id: vt
+        if: env.HAS_VT_KEY == 'true'
+        continue-on-error: true
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: python .github/scripts/virustotal.py dist/PlexRPC.exe
+
+      - name: Create the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA256: ${{ steps.file.outputs.sha256 }}
+          SIZE: ${{ steps.file.outputs.size }}
+          VT: ${{ steps.vt.outputs.summary }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          {
+            echo "<!-- Write the release notes above this line, then publish. -->"
+            echo
+            echo "### 🔐 Verify your download"
+            echo
+            echo "**SHA256 (\`PlexRPC.exe\`):** \`${SHA256^^}\`"
+            echo
+            echo "Built by GitHub Actions from commit ${GITHUB_SHA} ([build log](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})). Check that your file is that build with the [GitHub CLI](https://cli.github.com/):"
+            echo
+            echo '```'
+            echo "gh attestation verify PlexRPC.exe -R ${GITHUB_REPOSITORY}"
+            echo '```'
+            if [ -n "$VT" ]; then echo; echo "**VirusTotal:** $VT"; fi
+          } > notes.md
+          flags=(--draft --title "Release ${GITHUB_REF_NAME} (Windows 10/11)" --notes-file notes.md --verify-tag)
+          [ "$PRERELEASE" = "true" ] && flags+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" dist/PlexRPC.exe "${flags[@]}" -R "$GITHUB_REPOSITORY"

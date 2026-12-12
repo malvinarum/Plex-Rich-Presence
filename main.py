@@ -11,9 +11,25 @@ import base64
 import ctypes
 import ctypes.wintypes
 import winreg
+
+# Verify HTTPS against the Windows certificate store instead of Python's bundled list, so PlexRPC works
+# behind antivirus HTTPS scanning (Avast, Kaspersky, ...) and company proxies. Certificates are still checked.
+try:
+    import truststore
+    truststore.inject_into_ssl()
+except Exception as _e:  # never block startup over this; fall back to the bundled list
+    print(f"truststore unavailable: {_e}")
+
 from plexapi.myplex import MyPlexAccount
 from plexapi.server import PlexServer
 from pypresence import Presence, ActivityType
+
+import discord_ipc
+import updater
+from plexrpc_api import ApiClient
+
+# Discord's new "Phoenix" client breaks pypresence's pipe lookup on Windows; see discord_ipc.py
+discord_ipc.apply_patch()
 
 # StatusDisplayType lets Discord show the media title in the short status ("Watching Movie Title")
 # instead of the app name ("Watching Plex"). Only available in recent pypresence versions.
@@ -32,15 +48,25 @@ from tkinter import ttk, messagebox
 # --- CONFIGURATION ---
 API_URL = "YOUR_API_URL_HERE"
 APP_NAME = "PlexRPC"
-VERSION = "2.5.0"
+VERSION = "2.6.0"
 
-# --- METADATA CACHE TTLs (seconds) ---
-MISS_CACHE_TTL = 5 * 60      # Worker answered but nothing was found
-ERROR_CACHE_TTL = 60         # Network error / rate limited / bad response
+# Unfrozen (development) runs may point at another API without editing the placeholder.
+if not getattr(sys, 'frozen', False) and os.getenv('PLEXRPC_API_URL'):
+    API_URL = os.environ['PLEXRPC_API_URL']
 
-# --- DISCORD CONFIG FETCH BACKOFF (seconds) ---
-DISCORD_BACKOFF_START = 15
-DISCORD_BACKOFF_MAX = 5 * 60
+# --- CONFIG FETCH BACKOFF (seconds) ---
+CONFIG_BACKOFF_START = 15
+CONFIG_BACKOFF_MAX = 5 * 60
+CONFIG_RETRY_WHEN_CONNECTED = 15 * 60  # config failed but we already have a Discord id: no hurry
+
+# Windows MessageBox flags
+MB_YESNO, MB_ICONINFORMATION, MB_ICONWARNING, MB_ICONERROR = 0x04, 0x40, 0x30, 0x10
+MB_SETFOREGROUND, MB_TOPMOST, IDYES = 0x10000, 0x40000, 6
+
+
+def message_box(text, title=APP_NAME, flags=MB_ICONINFORMATION):
+    """Thread-safe native dialog (Tkinter must not run on pystray's threads)."""
+    return ctypes.windll.user32.MessageBoxW(0, text, title, flags | MB_SETFOREGROUND | MB_TOPMOST)
 
 
 # --- ASSET RESOURCE HELPER ---
@@ -87,17 +113,30 @@ PLEX_DIRECT_TIMEOUT = 5  # seconds to try the saved server address before fallin
 _instance_mutex = None  # Keep a reference so the handle lives as long as the process
 
 
-def acquire_single_instance():
-    """Returns True if this is the only running PlexRPC instance (per Windows session)."""
+def acquire_single_instance(wait_seconds=0):
+    """Returns True if this is the only running PlexRPC instance (per Windows session).
+
+    After a self-update the old process may still hold the mutex for a moment, so the new one
+    can wait up to `wait_seconds` for it to go away.
+    """
     global _instance_mutex
     ERROR_ALREADY_EXISTS = 183
     kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.wintypes.HANDLE
     kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.wintypes.BOOL, ctypes.wintypes.LPCWSTR]
-    _instance_mutex = kernel32.CreateMutexW(None, False, f"Local\\{APP_NAME}_SingleInstance")
-    if not _instance_mutex:
-        return True  # If the guard itself fails, don't block the app from starting
-    return ctypes.get_last_error() != ERROR_ALREADY_EXISTS
+    kernel32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+    deadline = time.time() + wait_seconds
+    while True:
+        handle = kernel32.CreateMutexW(None, False, f"Local\\{APP_NAME}_SingleInstance")
+        if not handle:
+            return True  # If the guard itself fails, don't block the app from starting
+        if ctypes.get_last_error() != ERROR_ALREADY_EXISTS:
+            _instance_mutex = handle
+            return True
+        kernel32.CloseHandle(handle)
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.5)
 
 
 def dark_title_bar(window):
@@ -142,18 +181,6 @@ def is_startup_enabled():
         return True
     except:
         return False
-
-
-def fetch_config(client_uuid, app_version):
-    try:
-        headers = {"X-Client-UUID": client_uuid, "X-App-Version": app_version}
-        res = requests.get(f"{API_URL}/api/config/discord-id", headers=headers, timeout=5)
-        res.raise_for_status()
-        data = res.json()
-        return {"client_id": data.get('client_id'), "latest_version": data.get('latest_version', '0.0.0')}
-    except Exception as e:
-        logging.error(f"Failed to fetch config: {e}")
-        return None
 
 
 # --- 🔐 DPAPI TOKEN ENCRYPTION (Windows, per-user, no extra dependencies) ---
@@ -434,9 +461,10 @@ class SetupWizard:
 
 class PlexPresence:
     def __init__(self, config):
-        self.running, self.rpc, self.plex, self.cache = True, None, None, {}
+        self.running, self.rpc, self.plex = True, None, None
         self.config = config
-        self.discord_client_id, self.latest_server_version = None, None
+        self.api = ApiClient(API_URL, config.get('client_uuid', ''), VERSION)
+        self.discord_client_id = None
         self.last_activity_log = None
         self.last_unmatched_log = None
         self.status_color = "orange"
@@ -445,9 +473,74 @@ class PlexPresence:
         self.last_tray_color = None
         self.paused = False  # Ghost Mode Flag
 
-        # Backoff state for fetching the Discord client ID from the API
-        self.discord_backoff = DISCORD_BACKOFF_START
-        self.next_discord_attempt = 0
+        # /v2/config: fetched at startup, then every config_ttl (or on "Check for Updates")
+        self.config_backoff = CONFIG_BACKOFF_START
+        self.next_config_fetch = 0
+        self.config_lock = threading.Lock()
+
+        # Self-update state (see updater.py)
+        self.update_offer = None      # release dict when a newer version is available
+        self.update_required = False  # below the server's min_version
+        self.updating = False
+
+    # --- /v2/config: Discord id, updates, announcements ---
+    def refresh_config(self, manual=False):
+        """Fetches /v2/config. Returns True on success. Safe to call from any thread."""
+        with self.config_lock:
+            data = self.api.get_config()
+            now = time.time()
+            if data is None:
+                retry = self.config_backoff if not self.discord_client_id else CONFIG_RETRY_WHEN_CONNECTED
+                self.next_config_fetch = now + retry
+                self.config_backoff = min(self.config_backoff * 2, CONFIG_BACKOFF_MAX)
+                logging.warning(f"Could not get config from the API, retrying in {retry}s")
+                return False
+
+            self.config_backoff = CONFIG_BACKOFF_START
+            self.next_config_fetch = now + ApiClient.config_ttl(data)
+            if not self.discord_client_id and data.get('discord_client_id'):
+                self.discord_client_id = str(data['discord_client_id'])
+
+            update = data.get('update') or {}
+            self.update_required = bool(update.get('required'))
+            self.update_offer = updater.offered_release(update)
+            if self.update_offer:
+                self._notify_update_once(self.update_offer['version'])
+            self._show_announcement(data.get('announcement'))
+            if self.tray_icon:
+                self.tray_icon.update_menu()
+            return True
+
+    def notify(self, message, title=APP_NAME):
+        try:
+            if self.tray_icon:
+                self.tray_icon.notify(message, title)
+        except Exception as e:
+            logging.warning(f"Notification failed: {e}")
+
+    def _notify_update_once(self, version):
+        if self.config.get('notified_update') == version:
+            return
+        what = "is required" if self.update_required else "is available"
+        self.notify(f"{APP_NAME} v{version} {what}. Use \"Update to v{version}\" in the tray menu.", "Update available")
+        self.config['notified_update'] = version
+        self._save_config()
+
+    def _show_announcement(self, ann):
+        if not isinstance(ann, dict) or not ann.get('id') or not ann.get('text'):
+            return
+        seen = self.config.get('seen_announcements', [])
+        if ann['id'] in seen:
+            return
+        self.notify(str(ann['text'])[:250], "PlexRPC notice" if ann.get('level') != 'warning' else "PlexRPC warning")
+        self.config['seen_announcements'] = (seen + [ann['id']])[-20:]
+        self._save_config()
+
+    def _save_config(self):
+        try:
+            write_config(self.config)
+        except Exception as e:
+            logging.error(f"Failed to save config: {e}")
 
     def _try_saved_address(self):
         url = self.config.get('server_url')
@@ -494,21 +587,7 @@ class PlexPresence:
 
     def connect_discord(self):
         try:
-            if not self.discord_client_id:
-                # Respect backoff so an API outage doesn't get hammered every loop by every client
-                if time.time() < self.next_discord_attempt:
-                    return
-
-                cfg = fetch_config(self.config.get('client_uuid', 'unknown'), VERSION)
-                if cfg and cfg.get('client_id') and cfg['client_id'] != "MISSING_ID":
-                    self.discord_client_id, self.latest_server_version = cfg['client_id'], cfg['latest_version']
-                    self.discord_backoff = DISCORD_BACKOFF_START
-                else:
-                    self.next_discord_attempt = time.time() + self.discord_backoff
-                    logging.warning(f"Could not get Discord client ID, retrying in {self.discord_backoff}s")
-                    self.discord_backoff = min(self.discord_backoff * 2, DISCORD_BACKOFF_MAX)
-                    return
-
+            # The Discord id comes from /v2/config, fetched (with backoff) by the update loop
             if self.discord_client_id:
                 logging.info(f"Connecting to Discord RPC (ID: {self.discord_client_id})...")
                 self.rpc = Presence(self.discord_client_id)
@@ -546,38 +625,6 @@ class PlexPresence:
         else:
             self.last_unmatched_log = None
         return None
-
-    # --- METADATA LOOKUP WITH NEGATIVE CACHING ---
-    def _lookup_metadata(self, type_, q, album_name, year=None):
-        cache_key = (type_, q, album_name or '', year or '')
-        entry = self.cache.get(cache_key)
-        if entry and (entry['expires'] is None or entry['expires'] > time.time()):
-            return entry['data']
-
-        req_params = {'q': q}
-        if type_ == 'music' and album_name:
-            req_params['album'] = album_name
-        if type_ == 'movie' and year:
-            req_params['year'] = year
-
-        ttl = ERROR_CACHE_TTL
-        res = {}
-        try:
-            r = requests.get(f"{API_URL}/api/metadata/{type_}", params=req_params,
-                             headers={"X-Client-UUID": self.config.get('client_uuid', 'unknown'),
-                                      "X-App-Version": VERSION}, timeout=3)
-            if r.status_code == 429:
-                logging.warning(f"Metadata API rate limited for {type_}: {q}")
-            elif r.ok:
-                res = r.json()
-                ttl = None if res.get('found') else MISS_CACHE_TTL
-            else:
-                logging.warning(f"Metadata API returned {r.status_code} for {type_}: {q}")
-        except Exception as e:
-            logging.warning(f"Metadata lookup failed for {type_}: {q} ({e})")
-
-        self.cache[cache_key] = {'data': res, 'expires': None if ttl is None else time.time() + ttl}
-        return res
 
     def get_activity(self):
         try:
@@ -635,12 +682,13 @@ class PlexPresence:
                 status['state'] = artist + (" (Paused)" if is_paused else "")
                 status['large_text'] = album if album else artist
 
-                if current.librarySectionTitle in self.config.get('audiobook_libraries',
-                                                                  []) or 'book' in current.librarySectionTitle.lower():
-                    q, type_, status['large_image'] = f"{current.title} {artist}", 'book', "book_icon"
+                section = current.librarySectionTitle or ''
+                if section in self.config.get('audiobook_libraries', []) or 'book' in section.lower():
+                    type_, status['large_image'] = 'book', "book_icon"
                 else:
-                    # Only search Artist + Title to keep the music search precise
-                    q, type_, status['large_image'] = f"{artist} {current.title}".strip(), 'music', "plex_logo"
+                    type_, status['large_image'] = 'music', "plex_logo"
+                # v2 API: title in q, artist (author for books) and album as separate parameters
+                q = current.title
 
             status['activity_type'] = current_activity_type
 
@@ -656,18 +704,22 @@ class PlexPresence:
                     status['status_display_type'] = StatusDisplayType.DETAILS
 
             if q:
-                res = self._lookup_metadata(type_, q, album_name, year)
+                match = self.api.get_metadata(
+                    type_, q,
+                    year=year if type_ == 'movie' else None,
+                    artist=artist if type_ in ('music', 'book') else None,
+                    album=album_name if type_ == 'music' else None,
+                )
 
-                if res.get('found'):
-                    status['large_image'] = res['image']
+                if match:
+                    status['large_image'] = match['image']
                     if not status.get('large_text') or status['large_text'] == artist:
                         # Fallback to the album the API found if Plex was missing it
-                        status['large_text'] = res.get('album', res.get('title', q))
-                    if res.get('line1'): status['details'] = res['line1']
-                    if res.get('line2') and type_ != 'music': status['state'] = res['line2']
-                    if res.get('url'):
+                        status['large_text'] = match.get('album') or match.get('title') or q
+                    url = match.get('url')
+                    if isinstance(url, str) and url.startswith('https://'):
                         btn_label = "View on Deezer" if type_ == 'music' else "View Book" if type_ == 'book' else "View on TMDB"
-                        status['buttons'].insert(0, {"label": btn_label, "url": res['url']})
+                        status['buttons'].insert(0, {"label": btn_label, "url": url})
                         status['buttons'] = status['buttons'][:2]
 
             return status
@@ -683,6 +735,12 @@ class PlexPresence:
         base_icon = ICON_PNG if os.path.exists(ICON_PNG) else ICON_ICO
         try:
             current_title = f"{APP_NAME}: {self.status_text}"
+            if self.updating:
+                current_title = f"{APP_NAME}: Updating..."
+            elif self.update_required:
+                current_title += " (update required)"
+            elif self.update_offer:
+                current_title += f" (v{self.update_offer['version']} available)"
             if self.tray_icon.title != current_title:
                 self.tray_icon.title = current_title
 
@@ -699,6 +757,15 @@ class PlexPresence:
             logging.warning("Installed pypresence has no StatusDisplayType; 'Show Title in Status' is unavailable. "
                             "Upgrade pypresence to enable it.")
         while self.running:
+            # --- /v2/config: Discord id + update check, at startup and every config_ttl ---
+            if time.time() >= self.next_config_fetch:
+                self.refresh_config()
+            # A 426 from /v2/metadata means the same as update.required in /v2/config
+            if self.api.update_required is not None and not self.update_required:
+                self.update_required = True
+                if self.tray_icon:
+                    self.tray_icon.update_menu()
+
             # --- CHECK GHOST MODE ---
             if self.paused:
                 self.status_color = "grey"
@@ -763,7 +830,64 @@ class PlexPresence:
                 self.rpc.clear()  # Force wipe the status immediately
             except:
                 pass
-            self.rpc.close()  # Then sever the connection
+            try:
+                self.rpc.close()  # Then sever the connection
+            except Exception:
+                pass
+
+    # --- SELF-UPDATE (explicit click only) ---
+    def install_update(self, icon):
+        """Runs on a background thread after the user clicked "Update to vX"."""
+        release = self.update_offer
+        if not release or self.updating:
+            return
+        version = release['version']
+
+        if not updater.can_self_update():
+            # e.g. running from source, or installed somewhere we can't write (Program Files)
+            if message_box(f"{APP_NAME} can't update itself in its current folder.\n\n"
+                           f"Open the download page for v{version}?", "Update", MB_YESNO | MB_ICONINFORMATION) == IDYES:
+                webbrowser.open(updater.release_page(release))
+            return
+
+        size_mb = release['size'] / (1024 * 1024)
+        if message_box(f"Update {APP_NAME} from v{VERSION} to v{version}?\n\n"
+                       f"The new version ({size_mb:.1f} MB) is downloaded from GitHub and checked before it is "
+                       f"installed. {APP_NAME} restarts afterwards.",
+                       "Update", MB_YESNO | MB_ICONINFORMATION) != IDYES:
+            return
+
+        self.updating = True
+        self.update_tray_icon()
+        exe, new_path, _ = updater.paths(sys.executable)
+        try:
+            logging.info(f"Downloading update v{version} from {release['url']}")
+            updater.download(release, new_path)
+            logging.info("Update verified (size + SHA256), installing...")
+            # The new process waits for our single-instance mutex, so it can start before we exit.
+            updater.swap_and_launch(exe)
+        except updater.UpdateError as e:
+            logging.error(f"Update failed: {e}")
+            self.updating = False
+            self.update_tray_icon()
+            if message_box(f"The update to v{version} failed:\n\n{e}\n\nOpen the download page instead?",
+                           "Update failed", MB_YESNO | MB_ICONERROR) == IDYES:
+                webbrowser.open(updater.release_page(release))
+            return
+        except Exception as e:
+            logging.exception(f"Unexpected update error: {e}")
+            self.updating = False
+            self.update_tray_icon()
+            message_box(f"The update to v{version} failed unexpectedly. Details are in the log.",
+                        "Update failed", MB_ICONERROR)
+            return
+
+        logging.info(f"Started v{version}, exiting.")
+        try:
+            self.stop()
+            icon.stop()
+        finally:
+            os._exit(0)
 
 
 def create_tray(app):
@@ -827,8 +951,35 @@ def create_tray(app):
 
         threading.Thread(target=reset_thread, daemon=True).start()
 
+    # --- UPDATES ---
+    def on_install_update(icon, item):
+        threading.Thread(target=app.install_update, args=(icon,), daemon=True).start()
+
+    def on_check_updates(icon, item):
+        def check_thread():
+            if not app.refresh_config(manual=True):
+                message_box("Couldn't reach the PlexRPC server to check for updates. Try again later.",
+                            "Check for Updates", MB_ICONWARNING)
+            elif app.update_offer:
+                on_install_update(icon, item)
+            else:
+                message_box(f"You're running the latest version (v{VERSION}).", "Check for Updates")
+
+        threading.Thread(target=check_thread, daemon=True).start()
+
+    def update_label(item):
+        if app.update_offer:
+            return f"Update to v{app.update_offer['version']}"
+        return "Update required" if app.update_required else "Update"
+
     menu = pystray.Menu(
         pystray.MenuItem(f"{APP_NAME} v{VERSION}", None, enabled=False),
+        pystray.MenuItem(update_label, on_install_update,
+                         visible=lambda item: bool(app.update_offer), enabled=lambda item: not app.updating),
+        pystray.MenuItem("Update required (download page)",
+                         lambda i, v: webbrowser.open(updater.RELEASES_PAGE),
+                         visible=lambda item: app.update_required and not app.update_offer),
+        pystray.Menu.SEPARATOR,
         # Toggle Pause
         pystray.MenuItem("Pause Presence", on_toggle_pause, checked=lambda item: app.paused),
         # Toggle: "Watching Movie Title" vs "Watching Plex" in Discord's short status
@@ -837,16 +988,25 @@ def create_tray(app):
                          enabled=StatusDisplayType is not None),
         pystray.MenuItem("Run on Startup", lambda i, v: set_startup(not is_startup_enabled()),
                          checked=lambda i: is_startup_enabled()),
+        pystray.MenuItem("Check for Updates", on_check_updates, enabled=lambda item: not app.updating),
         pystray.MenuItem("Reset Config", on_reset),
         pystray.MenuItem("Quit", on_quit)
     )
 
     icon.menu = menu
-    icon.run()
+
+    def on_ready(icon):
+        icon.visible = True
+        if after_update:
+            app.notify(f"Updated to v{VERSION}.")
+
+    icon.run(setup=on_ready)
 
 
 if __name__ == "__main__":
-    if not acquire_single_instance():
+    after_update = updater.AFTER_UPDATE_FLAG in sys.argv
+    # Right after a self-update the previous process may still be shutting down.
+    if not acquire_single_instance(wait_seconds=10 if after_update else 0):
         logging.info("Another PlexRPC instance is already running. Exiting.")
         ctypes.windll.user32.MessageBoxW(
             0,
@@ -855,6 +1015,11 @@ if __name__ == "__main__":
             0x40  # MB_ICONINFORMATION
         )
         sys.exit()
+
+    if after_update:
+        logging.info(f"Started after self-update, now v{VERSION}")
+    # Leftover PlexRPC.old.exe / .new.exe from an update (no-op when running from source)
+    threading.Thread(target=updater.cleanup_after_update, daemon=True).start()
 
     config = read_config()
     if not config or not config.get('auth_token'):

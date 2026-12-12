@@ -1,6 +1,7 @@
 requests
+truststore  # use the Windows certificate store (antivirus HTTPS scanning, company proxies)
 PlexAPI
-pypresence>=4.6
+pypresence==4.6.2  # pinned: discord_ipc.py patches its pipe lookup (Discord Phoenix)
 pystray
 Pillow
 pyinstaller

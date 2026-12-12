@@ -153,3 +153,49 @@ def test_cleanup_removes_old_and_stale_new(tmp_path):
 def test_can_self_update_needs_a_writable_folder(tmp_path):
     assert updater.can_self_update(tmp_path / "PlexRPC.exe") is True
     assert list(tmp_path.iterdir()) == []  # probe file cleaned up
+
+
+def test_download_can_be_cancelled_from_progress_and_deletes_file(tmp_path):
+    dest = tmp_path / "PlexRPC.new.exe"
+    seen = []
+
+    def progress(done, total):
+        seen.append(done)
+        if done >= 2000:
+            raise updater.UpdateCancelled("Download cancelled.")
+
+    with pytest.raises(updater.UpdateCancelled):
+        updater.download(RELEASE, dest, session=DownloadSession(DownloadResp(PAYLOAD)), progress=progress)
+    assert not dest.exists()
+    assert seen == [1000, 2000]
+
+
+# --- should_prompt (update card opening on its own) -------------------------------------
+NOW = 1_800_000_000
+
+
+def test_prompt_for_a_new_version():
+    assert updater.should_prompt("2.6.1", False, {}, NOW)
+
+
+def test_skipped_version_is_not_prompted_but_a_newer_one_is():
+    prefs = {"update_skipped": "2.6.1"}
+    assert not updater.should_prompt("2.6.1", False, prefs, NOW)
+    assert updater.should_prompt("2.6.2", False, prefs, NOW)
+
+
+def test_later_waits_until_the_reminder_time_for_that_version_only():
+    prefs = {"update_later": {"version": "2.6.1", "until": NOW + 60}}
+    assert not updater.should_prompt("2.6.1", False, prefs, NOW)
+    assert updater.should_prompt("2.6.1", False, prefs, NOW + 61)
+    assert updater.should_prompt("2.6.2", False, prefs, NOW)
+
+
+def test_required_update_ignores_skip_and_later():
+    prefs = {"update_skipped": "2.6.1", "update_later": {"version": "2.6.1", "until": NOW + 60}}
+    assert updater.should_prompt("2.6.1", True, prefs, NOW)
+
+
+def test_malformed_later_pref_is_ignored():
+    assert updater.should_prompt("2.6.1", False, {"update_later": "soon"}, NOW)
+    assert updater.should_prompt("2.6.1", False, {"update_later": {"version": "2.6.1", "until": "x"}}, NOW)

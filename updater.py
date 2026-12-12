@@ -31,6 +31,32 @@ class UpdateError(Exception):
     """Shown to the user; the message must be readable."""
 
 
+class UpdateCancelled(UpdateError):
+    """Raised from a download progress callback to stop the download (the partial file is deleted)."""
+
+
+REMIND_LATER_SECONDS = 3 * 24 * 3600   # "Later" in the update card asks again after this long
+
+
+def should_prompt(version, required, prefs, now):
+    """Whether to open the update card on its own (startup / periodic check) for `version`.
+
+    `prefs` is the app config: `update_skipped` = version the user chose to skip,
+    `update_later` = {"version": v, "until": epoch} from the "Later" button.
+    A required update ignores both; a newer version than the skipped/postponed one is offered again.
+    """
+    if required:
+        return True
+    if prefs.get("update_skipped") == version:
+        return False
+    later = prefs.get("update_later")
+    if isinstance(later, dict) and later.get("version") == version:
+        until = later.get("until")
+        if isinstance(until, (int, float)) and now < until:
+            return False
+    return True
+
+
 def offered_release(update):
     """The release to offer from a /v2/config `update` object, or None if there is none or it fails the rules."""
     if not isinstance(update, dict) or not update.get("available"):

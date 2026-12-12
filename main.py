@@ -25,6 +25,7 @@ from plexapi.server import PlexServer
 from pypresence import Presence, ActivityType
 
 import discord_ipc
+import update_dialog
 import updater
 from plexrpc_api import ApiClient
 
@@ -470,6 +471,9 @@ class PlexPresence:
         self.status_color = "orange"
         self.status_text = "Idle"
         self.tray_icon = None
+        self.tray_ready = False            # set once the tray icon is visible (create_tray's on_ready)
+        self.pending_on_ready = []         # UI work raised before that (startup config check), run once it is
+        self.notify_lock = threading.Lock()
         self.last_tray_color = None
         self.paused = False  # Ghost Mode Flag
 
@@ -482,6 +486,7 @@ class PlexPresence:
         self.update_offer = None      # release dict when a newer version is available
         self.update_required = False  # below the server's min_version
         self.updating = False
+        self.prompted_required = set()  # required-update versions already shown in this run
 
     # --- /v2/config: Discord id, updates, announcements ---
     def refresh_config(self, manual=False):
@@ -504,27 +509,68 @@ class PlexPresence:
             update = data.get('update') or {}
             self.update_required = bool(update.get('required'))
             self.update_offer = updater.offered_release(update)
-            if self.update_offer:
-                self._notify_update_once(self.update_offer['version'])
+            if self.update_offer and not manual:
+                self._maybe_prompt_update()
             self._show_announcement(data.get('announcement'))
             if self.tray_icon:
                 self.tray_icon.update_menu()
             return True
 
+    def when_tray_ready(self, fn):
+        # The startup config check runs before the tray icon exists, so hold UI until it is visible
+        with self.notify_lock:
+            if not self.tray_ready:
+                self.pending_on_ready.append(fn)
+                return
+        fn()
+
+    def on_tray_ready(self):
+        with self.notify_lock:
+            self.tray_ready = True
+            pending, self.pending_on_ready = self.pending_on_ready, []
+        for fn in pending:
+            try:
+                fn()
+            except Exception as e:
+                logging.error(f"Deferred UI action failed: {e}")
+
     def notify(self, message, title=APP_NAME):
+        self.when_tray_ready(lambda: self._show_notification(message, title))
+
+    def _show_notification(self, message, title):
         try:
             if self.tray_icon:
                 self.tray_icon.notify(message, title)
         except Exception as e:
             logging.warning(f"Notification failed: {e}")
 
-    def _notify_update_once(self, version):
-        if self.config.get('notified_update') == version:
+    def _maybe_prompt_update(self):
+        """Opens the update card on its own (startup / periodic check), respecting Skip and Later."""
+        version = self.update_offer['version']
+        if not updater.should_prompt(version, self.update_required, self.config, time.time()):
             return
-        what = "is required" if self.update_required else "is available"
-        self.notify(f"{APP_NAME} v{version} {what}. Use \"Update to v{version}\" in the tray menu.", "Update available")
-        self.config['notified_update'] = version
-        self._save_config()
+        if self.update_required:
+            if version in self.prompted_required:
+                return
+            self.prompted_required.add(version)
+        self.when_tray_ready(self.show_update_card)
+
+    def show_update_card(self):
+        """The update card for the current offer (also from the tray menu, where Skip/Later don't apply)."""
+        release = self.update_offer
+        if not release:
+            return
+        update_dialog.UpdateCard(
+            app_name=APP_NAME, icon_ico=ICON_ICO, icon_png=ICON_PNG, current_version=VERSION,
+            release=release, required=self.update_required, can_self_update=updater.can_self_update(),
+            actions=_UpdateActions(self), cancelled_error=updater.UpdateCancelled,
+        ).show()
+
+    def show_updated_card(self):
+        update_dialog.UpdateCard(
+            app_name=APP_NAME, icon_ico=ICON_ICO, icon_png=ICON_PNG, current_version=VERSION, updated_to=VERSION,
+            notes_url=f"https://github.com/malvinarum/Plex-Rich-Presence/releases/tag/v{VERSION}",
+        ).show()
 
     def _show_announcement(self, ann):
         if not isinstance(ann, dict) or not ann.get('id') or not ann.get('text'):
@@ -836,58 +882,61 @@ class PlexPresence:
                 pass
 
     # --- SELF-UPDATE (explicit click only) ---
-    def install_update(self, icon):
-        """Runs on a background thread after the user clicked "Update to vX"."""
-        release = self.update_offer
-        if not release or self.updating:
-            return
-        version = release['version']
+    def install_update(self, icon=None):
+        """Tray "Update to vX": opens the update card, which runs the download / install."""
+        self.show_update_card()
 
-        if not updater.can_self_update():
-            # e.g. running from source, or installed somewhere we can't write (Program Files)
-            if message_box(f"{APP_NAME} can't update itself in its current folder.\n\n"
-                           f"Open the download page for v{version}?", "Update", MB_YESNO | MB_ICONINFORMATION) == IDYES:
-                webbrowser.open(updater.release_page(release))
-            return
 
-        size_mb = release['size'] / (1024 * 1024)
-        if message_box(f"Update {APP_NAME} from v{VERSION} to v{version}?\n\n"
-                       f"The new version ({size_mb:.1f} MB) is downloaded from GitHub and checked before it is "
-                       f"installed. {APP_NAME} restarts afterwards.",
-                       "Update", MB_YESNO | MB_ICONINFORMATION) != IDYES:
-            return
+class _UpdateActions(update_dialog.UpdateActions):
+    """What the update card does in the app (update_dialog.py)."""
 
-        self.updating = True
-        self.update_tray_icon()
-        exe, new_path, _ = updater.paths(sys.executable)
+    def __init__(self, app):
+        self.app = app
+
+    def skip(self, version):
+        logging.info(f"Update v{version}: skipped by the user")
+        self.app.config['update_skipped'] = version
+        self.app.config.pop('update_later', None)
+        self.app._save_config()
+
+    def later(self, version):
+        logging.info(f"Update v{version}: postponed by the user")
+        self.app.config['update_later'] = {'version': version, 'until': time.time() + updater.REMIND_LATER_SECONDS}
+        self.app._save_config()
+
+    def download(self, release, progress):
+        _, new_path, _ = updater.paths(sys.executable)
+        logging.info(f"Downloading update v{release['version']} from {release['url']}")
         try:
-            logging.info(f"Downloading update v{version} from {release['url']}")
-            updater.download(release, new_path)
-            logging.info("Update verified (size + SHA256), installing...")
-            # The new process waits for our single-instance mutex, so it can start before we exit.
-            updater.swap_and_launch(exe)
+            updater.download(release, new_path, progress=progress)
+        except updater.UpdateCancelled:
+            logging.info("Update download cancelled by the user")
+            raise
         except updater.UpdateError as e:
             logging.error(f"Update failed: {e}")
-            self.updating = False
-            self.update_tray_icon()
-            if message_box(f"The update to v{version} failed:\n\n{e}\n\nOpen the download page instead?",
-                           "Update failed", MB_YESNO | MB_ICONERROR) == IDYES:
-                webbrowser.open(updater.release_page(release))
-            return
-        except Exception as e:
-            logging.exception(f"Unexpected update error: {e}")
-            self.updating = False
-            self.update_tray_icon()
-            message_box(f"The update to v{version} failed unexpectedly. Details are in the log.",
-                        "Update failed", MB_ICONERROR)
-            return
+            raise
+        logging.info("Update verified (size + SHA256), installing...")
 
-        logging.info(f"Started v{version}, exiting.")
+    def install(self):
+        exe, _, _ = updater.paths(sys.executable)
+        # The new process waits for our single-instance mutex, so it can start before we exit.
+        updater.swap_and_launch(exe)
+        logging.info("Started the new version, exiting.")
         try:
-            self.stop()
-            icon.stop()
+            self.app.stop()
+            if self.app.tray_icon:
+                self.app.tray_icon.stop()
         finally:
             os._exit(0)
+
+    def open_page(self, release):
+        webbrowser.open(updater.release_page(release))
+
+    def set_updating(self, busy):
+        self.app.updating = busy
+        self.app.update_tray_icon()
+        if self.app.tray_icon:
+            self.app.tray_icon.update_menu()
 
 
 def create_tray(app):
@@ -953,7 +1002,7 @@ def create_tray(app):
 
     # --- UPDATES ---
     def on_install_update(icon, item):
-        threading.Thread(target=app.install_update, args=(icon,), daemon=True).start()
+        app.show_update_card()
 
     def on_check_updates(icon, item):
         def check_thread():
@@ -961,7 +1010,7 @@ def create_tray(app):
                 message_box("Couldn't reach the PlexRPC server to check for updates. Try again later.",
                             "Check for Updates", MB_ICONWARNING)
             elif app.update_offer:
-                on_install_update(icon, item)
+                app.show_update_card()
             else:
                 message_box(f"You're running the latest version (v{VERSION}).", "Check for Updates")
 
@@ -997,8 +1046,9 @@ def create_tray(app):
 
     def on_ready(icon):
         icon.visible = True
+        app.on_tray_ready()
         if after_update:
-            app.notify(f"Updated to v{VERSION}.")
+            app.show_updated_card()
 
     icon.run(setup=on_ready)
 

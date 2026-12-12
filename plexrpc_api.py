@@ -1,4 +1,4 @@
-"""Client for the PlexRPC API v2 (https://github.com/malvinarum/PlexRPC-API-v2, docs/API_v2.md).
+"""Client for the PlexRPC API v2 (https://github.com/malvinarum/PlexRPC-API, docs/API_v2.md).
 
 Rules from the contract:
 - branch on the `status` field, never on message text; ignore unknown fields

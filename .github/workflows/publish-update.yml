@@ -1,0 +1,75 @@
+name: Offer update
+
+# When a release is published (not a pre-release), check that its PlexRPC.exe is the attested build from
+# release.yml and write it to the API's RELEASES KV namespace (key release:latest). 2.6+ clients then see
+# the update within a minute or two. Can also be re-run by hand for an existing release.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to offer, e.g. v2.6.0"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offer-update
+  cancel-in-progress: false
+
+jobs:
+  offer:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: release
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download PlexRPC.exe from the release
+        run: gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p PlexRPC.exe
+
+      - name: Check it is the attested build from this repository
+        run: gh attestation verify PlexRPC.exe -R "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+
+      - name: Write release:latest
+        env:
+          CLOUDFLARE_KV_TOKEN: ${{ secrets.CLOUDFLARE_KV_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RELEASES_KV_ID: ${{ secrets.RELEASES_KV_ID }}
+        run: |
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json tagName,url,publishedAt,isPrerelease,isDraft,assets > release.json
+          jq -e '.isDraft == false and .isPrerelease == false' release.json > /dev/null || { echo "::error::$TAG is a draft or pre-release"; exit 1; }
+          url=$(jq -r '.assets[] | select(.name == "PlexRPC.exe") | .url' release.json)
+          prefix="https://github.com/${GITHUB_REPOSITORY}/releases/download/"
+          [[ "$url" == "$prefix"* ]] || { echo "::error::Unexpected asset URL $url"; exit 1; }
+          jq -n --arg version "${TAG#v}" --arg url "$url" \
+                --arg sha256 "$(sha256sum PlexRPC.exe | cut -d' ' -f1)" --argjson size "$(stat -c %s PlexRPC.exe)" \
+                --arg notes_url "$(jq -r .url release.json)" --arg published_at "$(jq -r .publishedAt release.json)" \
+                '{version: $version, url: $url, sha256: $sha256, size: $size, notes_url: $notes_url, published_at: $published_at}' > latest.json
+          cat latest.json
+          curl -fsS -X PUT \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/storage/kv/namespaces/${RELEASES_KV_ID}/values/release:latest" \
+            -H "Authorization: Bearer ${CLOUDFLARE_KV_TOKEN}" -H "Content-Type: application/json" \
+            --data-binary @latest.json | jq -e '.success' > /dev/null
+          echo "release:latest written"
+
+      - name: Check the API offers it
+        env:
+          API_URL: ${{ secrets.API_URL }}
+        run: |
+          want="${TAG#v}"
+          for i in $(seq 1 18); do
+            got=$(curl -fsS "${API_URL%/}/v2/config" -H "X-Client-UUID: $(cat /proc/sys/kernel/random/uuid)" -H "X-App-Version: 0.0.1" \
+                  | jq -r '.update.release.version // empty' || true)
+            if [ "$got" = "$want" ]; then echo "The API offers $want"; exit 0; fi
+            sleep 10
+          done
+          echo "::error::The API still doesn't offer $want after 3 minutes"; exit 1

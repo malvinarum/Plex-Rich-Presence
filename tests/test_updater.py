@@ -1,4 +1,5 @@
 import hashlib
+from pathlib import Path
 
 import pytest
 import requests
@@ -148,6 +149,36 @@ def test_cleanup_removes_old_and_stale_new(tmp_path):
     (tmp_path / "PlexRPC.new.exe").write_bytes(b"partial")
     updater.cleanup_after_update(exe, attempts=1, delay=0)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["PlexRPC.exe"]
+
+
+def test_cleanup_retries_while_old_exe_is_still_locked(tmp_path, monkeypatch):
+    exe = tmp_path / "PlexRPC.exe"
+    exe.write_bytes(b"current")
+    old = tmp_path / "PlexRPC.old.exe"
+    old.write_bytes(b"old")
+    real_unlink, tries = Path.unlink, []
+
+    def unlink(self, missing_ok=False):
+        if self == old:
+            tries.append(1)
+            if len(tries) < 3:  # the previous process is still exiting
+                raise PermissionError("in use")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    updater.cleanup_after_update(exe, attempts=5, delay=0)
+    assert len(tries) == 3
+    assert not old.exists()
+
+
+def test_cleanup_gives_up_after_its_attempts(tmp_path, monkeypatch):
+    exe = tmp_path / "PlexRPC.exe"
+    exe.write_bytes(b"current")
+    old = tmp_path / "PlexRPC.old.exe"
+    old.write_bytes(b"old")
+    monkeypatch.setattr(updater, "_remove", lambda p: not Path(p).exists())
+    updater.cleanup_after_update(exe, attempts=3, delay=0)  # must not raise
+    assert old.exists()
 
 
 def test_can_self_update_needs_a_writable_folder(tmp_path):

@@ -1,0 +1,5 @@
+# Store text as LF in git; Windows checkouts may still use CRLF locally.
+* text=auto
+*.ico binary
+*.png binary
+*.exe binary

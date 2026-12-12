@@ -1,0 +1,9 @@
+# Runtime dependencies. Edit this file, then regenerate the hash-locked files:
+#   uv pip compile requirements.in --generate-hashes --python-version 3.15 --python-platform x86_64-pc-windows-msvc -o requirements.txt
+#   uv pip compile requirements-build.in --generate-hashes --python-version 3.15 --python-platform x86_64-pc-windows-msvc -o requirements-build.txt
+requests
+truststore  # use the Windows certificate store (antivirus HTTPS scanning, company proxies)
+PlexAPI
+pypresence==4.6.2  # pinned: discord_ipc.py patches its pipe lookup (Discord Phoenix)
+pystray
+Pillow

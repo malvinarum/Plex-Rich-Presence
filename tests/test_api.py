@@ -163,6 +163,21 @@ def test_cache_is_bounded():
     assert len(api._cache) == CACHE_MAX_ENTRIES
 
 
+def test_cache_evicts_least_recently_used_first():
+    n = CACHE_MAX_ENTRIES + 1
+    responses = [Resp({"status": "not_found", "type": "movie", "cache_ttl": 600}) for _ in range(n)]
+    api, session, _ = client(*responses)
+    for i in range(CACHE_MAX_ENTRIES):
+        api.get_metadata("movie", f"T{i}")
+    api.get_metadata("movie", "T0")          # cache hit: T0 becomes the most recently used
+    assert len(session.calls) == CACHE_MAX_ENTRIES
+    api.get_metadata("movie", "New")         # one over the limit: evicts T1, not T0
+    cached = [set(dict(key).values()) for key in api._cache]
+    assert len(cached) == CACHE_MAX_ENTRIES
+    assert any("T0" in values for values in cached)
+    assert not any("T1" in values for values in cached)
+
+
 def test_get_config_failures_return_none():
     api, _, _ = client(
         requests.Timeout("slow"),

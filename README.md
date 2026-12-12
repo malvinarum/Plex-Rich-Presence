@@ -151,9 +151,9 @@ If you want to run from source or build it yourself:
     cd Plex-Rich-Presence
     ```
 
-2.  **Install dependencies:**
+2.  **Install dependencies** (hash-locked; the build tools are in `requirements-build.txt`):
     ```bash
-    pip install -r requirements.txt
+    pip install -r requirements-build.txt
     ```
 
 3.  **Set up a backend:** the source only has a placeholder API address. Deploy your own [PlexRPC API](https://github.com/malvinarum/PlexRPC-API) (one click with its *Deploy to Cloudflare* button) and point the app at it:

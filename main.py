@@ -481,6 +481,7 @@ class PlexPresence:
         self.config_backoff = CONFIG_BACKOFF_START
         self.next_config_fetch = 0
         self.config_lock = threading.Lock()
+        self.config_write_lock = threading.Lock()  # tray, update card and main loop all change self.config
 
         # Self-update state (see updater.py)
         self.update_offer = None      # release dict when a newer version is available
@@ -579,14 +580,16 @@ class PlexPresence:
         if ann['id'] in seen:
             return
         self.notify(str(ann['text'])[:250], "PlexRPC notice" if ann.get('level') != 'warning' else "PlexRPC warning")
-        self.config['seen_announcements'] = (seen + [ann['id']])[-20:]
-        self._save_config()
+        self.update_config(lambda c: c.__setitem__('seen_announcements', (c.get('seen_announcements', []) + [ann['id']])[-20:]))
 
-    def _save_config(self):
-        try:
-            write_config(self.config)
-        except Exception as e:
-            logging.error(f"Failed to save config: {e}")
+    def update_config(self, change):
+        """Applies change(config) and saves it, under one lock. Safe to call from any thread."""
+        with self.config_write_lock:
+            change(self.config)
+            try:
+                write_config(self.config)
+            except Exception as e:
+                logging.error(f"Failed to save config: {e}")
 
     def _try_saved_address(self):
         url = self.config.get('server_url')
@@ -620,10 +623,11 @@ class PlexPresence:
             new_url = self.plex._baseurl
             new_id = getattr(resource, 'clientIdentifier', None)
             if new_url != self.config.get('server_url') or (new_id and new_id != self.config.get('server_id')):
-                self.config['server_url'] = new_url
-                if new_id:
-                    self.config['server_id'] = new_id
-                write_config(self.config)
+                def remember(c):
+                    c['server_url'] = new_url
+                    if new_id:
+                        c['server_id'] = new_id
+                self.update_config(remember)
             return True
         except Exception as e:
             logging.error(f"Plex Connection Error: {e}")
@@ -881,11 +885,6 @@ class PlexPresence:
             except Exception:
                 pass
 
-    # --- SELF-UPDATE (explicit click only) ---
-    def install_update(self, icon=None):
-        """Tray "Update to vX": opens the update card, which runs the download / install."""
-        self.show_update_card()
-
 
 class _UpdateActions(update_dialog.UpdateActions):
     """What the update card does in the app (update_dialog.py)."""
@@ -895,14 +894,15 @@ class _UpdateActions(update_dialog.UpdateActions):
 
     def skip(self, version):
         logging.info(f"Update v{version}: skipped by the user")
-        self.app.config['update_skipped'] = version
-        self.app.config.pop('update_later', None)
-        self.app._save_config()
+        def change(c):
+            c['update_skipped'] = version
+            c.pop('update_later', None)
+        self.app.update_config(change)
 
     def later(self, version):
         logging.info(f"Update v{version}: postponed by the user")
-        self.app.config['update_later'] = {'version': version, 'until': time.time() + updater.REMIND_LATER_SECONDS}
-        self.app._save_config()
+        until = time.time() + updater.REMIND_LATER_SECONDS
+        self.app.update_config(lambda c: c.__setitem__('update_later', {'version': version, 'until': until}))
 
     def download(self, release, progress):
         _, new_path, _ = updater.paths(sys.executable)
@@ -961,11 +961,7 @@ def create_tray(app):
 
     # --- SHOW TITLE IN STATUS TOGGLE ---
     def on_toggle_title_in_status(icon, item):
-        app.config['show_title_in_status'] = not app.config.get('show_title_in_status', True)
-        try:
-            write_config(app.config)
-        except Exception as e:
-            logging.error(f"Failed to save status display setting: {e}")
+        app.update_config(lambda c: c.__setitem__('show_title_in_status', not c.get('show_title_in_status', True)))
         logging.info(f"Show title in status: {app.config['show_title_in_status']}")
 
     def on_reset(icon, item):
